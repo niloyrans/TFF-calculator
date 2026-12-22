@@ -193,11 +193,12 @@ function read(){
  const raw={},n={},errors=[],bad=new Set();
  for(const k of KEYS){raw[k]=bools.has(k)?E[k].checked:String(E[k].value);if(bools.has(k)||strings.has(k))n[k]=raw[k];else n[k]=raw[k].trim()===""?null:Number(raw[k]);}
  const pos=["volume","initial","final","hold","area","flux","fluxPre","fluxPost","targetTime","sizeLow","sizeHigh","cross","minimum"];
- const nonneg=["dvs","holdup","feed","ret","perm","solvent","sieve"];
+ const nonneg=["dvs","holdup","feed","ret","solvent","sieve"];
  const labels={volume:"Initial volume",initial:"Initial solids",final:"Final solids",hold:"DF hold solids",area:"Membrane area",flux:"DF flux",fluxPre:"Pre-concentration flux",fluxPost:"Final-concentration flux",targetTime:"Target time",sizeLow:"Expected particle size",sizeHigh:"Smallest particle to retain",cross:"Crossflow",minimum:"Minimum working volume",dvs:"Diavolumes",holdup:"Hold-up volume",feed:"Feed pressure",ret:"Retentate pressure",perm:"Permeate pressure",solvent:"Solvent concentration",sieve:"Sieving coefficient"};
  const require=(k,condition,description)=>{if(n[k]!==null&&(!Number.isFinite(n[k])||!condition(n[k])||n[k]>1e12)){errors.push(labels[k]+" "+description+".");bad.add(k);n[k]=null;}};
  for(const k of pos)if(!["fluxPre","fluxPost"].includes(k)||n.varyFlux)require(k,x=>x>=1e-9,"must be at least 1e-9 and within the numerical calculation range");
  for(const k of nonneg)require(k,x=>x>=0,"must be zero or greater and within the calculation range");
+ require("perm",x=>x>=-1e12,"must be a finite number within the calculation range");
  if(val(n.dvs)&&n.dvs>500){errors.push("Diavolumes must be 500 or less for this numerical model (not an operating recommendation).");bad.add("dvs");n.dvs=null}
  if(val(n.solvent)&&n.solvent>100){errors.push("Solvent concentration cannot exceed 100% v/v.");bad.add("solvent");n.solvent=null}
  if(val(n.sieve)&&n.sieve>1){errors.push("Sieving must be between 0 and 1.");bad.add("sieve");n.sieve=null}
@@ -259,7 +260,7 @@ function mwco(n){
 function save(raw){if(storage)try{localStorage.setItem(STORAGE,JSON.stringify({raw,exampleMode}));}catch(e){}}
 function update(){
  E.hold.readOnly=E.autoHold.checked;
- if(E.autoHold.checked){const a=Number(E.initial.value),b=Number(E.final.value);E.hold.value=E.initial.value.trim()&&E.final.value.trim()&&a>0&&b>0&&Number.isFinite(a)&&Number.isFinite(b)?String(Number(Math.min(3*a,b).toPrecision(12))):""}
+ if(E.autoHold.checked){const a=Number(E.initial.value),b=Number(E.final.value);E.hold.value=E.initial.value.trim()&&E.final.value.trim()&&a>0&&b>=a&&Number.isFinite(a)&&Number.isFinite(b)?String(Number(Math.min(3*a,b).toPrecision(12))):""}
  $("stageFluxInputs").classList.toggle("hidden",!E.varyFlux.checked);
  const {raw,n,errors,bad}=read(),c=calc(n,bad),invalidSize=["sizeLow","sizeHigh"].some(k=>bad.has(k)||E[k].validity?.badInput),m=invalidSize?null:mwco(n);last={raw,n,c,m,errors};
  save(raw);
@@ -269,17 +270,18 @@ function update(){
  text("batchDescription",(raw.name?raw.name+" · ":"")+(val(n.volume)?unit(n.volume,"mL")+" starting suspension":"Enter starting volume")+" · ideal retained-solids model");
  text("kFinal",unit(c.final,"mL"));text("kFinalSub",val(c.final)?fmt(n.final)+"% w/v target solids":"Enter starting volume and initial / final concentration.");
  text("kWash",val(c.wash)?unit(c.wash/1000,"L",3):"—");text("kWashSub",val(c.wash)?n.dvs===0?"No diafiltration selected":fmt(n.dvs)+" DV at "+unit(c.hold,"mL"):"Enter DF hold and DVs.");
- text("kTime",unit(c.hours,"h"));text("kTimeSub",val(c.hours)?(c.infeasible?"Theoretical only; check flow feasibility.":"Excludes setup, cleaning and recovery."):"Enter flux, membrane area and the required stage volumes.");
+ const needsHoldForVaryFlux=n.dvs===0&&n.varyFlux&&!val(c.hold)&&val(c.permeate);
+ text("kTime",unit(c.hours,"h"));text("kTimeSub",val(c.hours)?(c.infeasible?"Theoretical only; check flow feasibility.":"Excludes setup, cleaning and recovery."):needsHoldForVaryFlux?"Enter a DF hold concentration to split pre- and final-concentration fluxes, or uncheck separate stage fluxes.":"Enter flux, membrane area and the required stage volumes.");
  const stageValues=[["Start",n.volume,n.initial],["Wash / DF hold",c.hold,n.hold],["Final product",c.final,n.final]];
  $("stages").classList.toggle("hidden",!val(c.final)&&!val(c.hold));$("stageEmpty").classList.toggle("hidden",val(c.final)||val(c.hold));
  html("stages",stageValues.map(([name,v,conc],i)=>(i?"<div class='arrow' aria-hidden='true'>→</div>":"")+"<div class='step'><span>"+name+"</span><b>"+unit(v,"mL")+"</b><span>"+(val(conc)?fmt(conc)+"% w/v":"—")+"</span></div>").join(""));
- const stageRows=[["1. Pre-concentrate",c.pre,c.times[0]],["2. Wash at constant volume",c.wash,c.times[1]],["3. Final concentration",c.post,c.times[2]],["Total",c.permeate,c.hours]];
- html("stageTable","<thead><tr><th>Stage</th><th class='num'>Permeate removed</th><th class='num'>Time</th></tr></thead><tbody>"+stageRows.map(([a,b,t],i)=>"<tr"+(i===3?" class='total'":"")+"><td>"+a+"</td><td class='num'>"+unit(b,"mL")+"</td><td class='num'>"+unit(t,"h")+"</td></tr>").join("")+"</tbody>");
+ const stageRows=n.dvs===0&&!n.varyFlux&&!val(c.hold)?[["1. Concentration (no DF hold)",c.permeate,c.hours],["2. Wash at constant volume",0,0],["Total",c.permeate,c.hours]]:[["1. Pre-concentrate",c.pre,c.times[0]],["2. Wash at constant volume",c.wash,c.times[1]],["3. Final concentration",c.post,c.times[2]],["Total",c.permeate,c.hours]];
+ html("stageTable","<thead><tr><th>Stage</th><th class='num'>Permeate removed</th><th class='num'>Time</th></tr></thead><tbody>"+stageRows.map(([a,b,t],i)=>"<tr"+(i===stageRows.length-1?" class='total'":"")+"><td>"+a+"</td><td class='num'>"+unit(b,"mL")+"</td><td class='num'>"+unit(t,"h")+"</td></tr>").join("")+"</tbody>");
  html("concentrationCalc",table([["Initial presumed retained solids (ideal)",unit(c.mass,"g",4)],["Overall concentration factor",val(c.cf)?fmt(c.cf)+"×":"—"],["Net volume reduced",val(c.final)?fmt((1-c.final/n.volume)*100)+"%":"—"],["One DV",unit(c.hold,"mL")]])+formula("Retained mass (g) = initial solids (% w/v) × initial volume / 100.")+formula("Final volume = initial volume × initial / final solids; DF hold volume = initial volume × initial / DF hold solids.")+formula("Pre-concentration permeate = starting volume − DF hold; washing permeate = DF hold × DV; final-concentration permeate = DF hold − final volume."));
  if(val(c.hours)&&val(n.area)){const sizes=[...new Set([50,100,200,500,n.area])].sort((a,b)=>a-b);const max=c.hours*n.area/sizes[0];html("comparison",sizes.map(a=>{const h=c.hours*n.area/a,selected=a===n.area;return "<div class='bar-row'><span>"+unit(a,"cm²")+(selected?"<span class='small-label'>Selected</span>":"")+"</span><strong>"+unit(h,"h")+"</strong><div class='track'><div class='fill"+(selected?" selected":"")+"' style='width:"+(max>0?100*h/max:0)+"%'></div></div></div>"}).join(""));
  const heading=c.infeasible?"Check recirculation before using time estimate":c.permeate===0?"No filtration volume is required":val(c.areaTarget)?"Theoretical area for "+unit(n.targetTime,"h"): "Compare area versus time";
  notice("areaNotice",c.infeasible?"bad":"neutral",heading,val(c.areaTarget)?unit(c.areaTarget,"cm²")+" based on the same entered stage fluxes.":"Enter an optional preferred time to calculate a theoretical membrane area.");
- } else{html("comparison","<p class='empty'>No estimate yet.</p>");notice("areaNotice","neutral","Needs area and process data","Complete the volumes, membrane area and stage fluxes.")}
+ } else{html("comparison","<p class='empty'>No estimate yet.</p>");notice("areaNotice","neutral",needsHoldForVaryFlux?"Needs DF hold concentration":"Needs area and process data",needsHoldForVaryFlux?"Enter a DF hold concentration to split pre- and final-concentration fluxes, or uncheck separate stage fluxes.":"Complete the volumes, membrane area and stage fluxes.")}
  html("areaCalc",formula("Time for each stage (h) = permeate volume (L) ÷ [average stage flux (LMH) × area (m²)]. Add the three stages.")+formula("For an alternative area: new time = current time × current area / new area. Assumes the same flux at each area."));
  text("equipmentFinal",unit(c.final,"mL"));text("equipmentMin",unit(n.minimum,"mL"));
  if(c.volumeOK===null)notice("equipmentNotice","neutral","Volume check pending","Enter the final formulation inputs and the minimum working volume from the equipment vendor.");
@@ -342,7 +344,7 @@ function calcObserved(x){
 }
 function relative(observed,reference){return val(observed)&&val(reference)&&reference!==0?100*(observed-reference)/reference:null}
 function pressurePoint(row,area){
- const q=numberOf(row.q),feedFlow=numberOf(row.flow),pf=numberOf(row.pf),pr=numberOf(row.pr),pp=numberOf(row.pp),a=numberOf(area,0,1e12,true);
+ const q=numberOf(row.q),feedFlow=numberOf(row.flow),pf=numberOf(row.pf),pr=numberOf(row.pr),pp=numberOf(row.pp,-1e12),a=numberOf(area,0,1e12,true);
  const ordered=val(pf)&&val(pr)&&pf>=pr;
  return {q,feedFlow,pf,pr,pp,flux:val(q)&&val(a)?q*600/a:null,tmp:ordered&&val(pp)?(pf+pr)/2-pp:null,dp:ordered?pf-pr:null,invalidPressure:val(pf)&&val(pr)&&!ordered,invalidFlow:val(q)&&val(feedFlow)&&q>=feedFlow,negativeDrive:ordered&&val(pp)&&pp>pr};
 }
@@ -362,17 +364,17 @@ function analyzeLog(rows,settings){
  const pu=settings.pressureUnit==="bar"?"bar":"psi";
  const tFlow=(settings.tolFlowPct??5)/100,tTmp=(settings.tolTmpPct??5)/100,tTemp=settings.tolTempC??1.5,tSol=(settings.tolSolidsPct??5)/100;
  const tFlowLbl=fmt(tFlow*100,2),tTmpLbl=fmt(tTmp*100,2),tTempLbl=fmt(tTemp,2),tSolLbl=fmt(tSol*100,2);
- let previous=-Infinity;const baseline=new Map(),missingNotice=new Set(),results=[],flags=[];
+ const previousByStage=new Map(),baseline=new Map(),missingNotice=new Set(),results=[],flags=[];
  const numCols=["time","flow","q","pf","pr","pp","temp","solids"];
  for(let i=0;i<rows.length;i++){
   const r=rows[i],isRowBlank=!numCols.some(k=>String(r[k]??"").trim()!=="");
   const t=numberOf(r.time),temp=numberOf(r.temp,-273.15),solids=numberOf(r.solids),p=pressurePoint(r,settings.area);
   const stage=r.stage||"DF";
   if(isRowBlank){results.push({...p,t,stage,validTime:false,isBaseline:false,changeFlux:null,changeDP:null,eligible:false,driftedFlux:false,driftedDP:false,partialMissing:[]});continue;}
-  const example="Measurement "+(i+1)+": ";let validTime=val(t)&&t>previous;if(val(t))previous=Math.max(previous,t);
-  const errors=Object.entries({time:validRowNumber(r,"time"),flow:validRowNumber(r,"flow"),q:validRowNumber(r,"q"),pf:validRowNumber(r,"pf"),pr:validRowNumber(r,"pr"),pp:validRowNumber(r,"pp"),temp:validRowNumber(r,"temp",-273.15),solids:validRowNumber(r,"solids")}).filter(x=>!x[1]).map(x=>x[0]);
+  const example="Measurement "+(i+1)+": ";const prevTime=previousByStage.has(stage)?previousByStage.get(stage):-Infinity;let validTime=val(t)&&t>prevTime;if(val(t))previousByStage.set(stage,Math.max(prevTime,t));
+  const errors=Object.entries({time:validRowNumber(r,"time"),flow:validRowNumber(r,"flow"),q:validRowNumber(r,"q"),pf:validRowNumber(r,"pf"),pr:validRowNumber(r,"pr"),pp:validRowNumber(r,"pp",-1e12),temp:validRowNumber(r,"temp",-273.15),solids:validRowNumber(r,"solids")}).filter(x=>!x[1]).map(x=>x[0]);
   if(errors.length)flags.push(["bad",example+"Invalid numeric values: "+errors.join(", ")+"."]);
-  if(!validTime)flags.push(["warn",example+"Enter strictly increasing elapsed times. This point is excluded from trend comparison."]);
+  if(!validTime)flags.push(["warn",example+"Enter strictly increasing elapsed times within each stage. This point is excluded from trend comparison."]);
   if(!(val(p.feedFlow)&&p.feedFlow>0))flags.push(["warn",example+"Feed flow not entered; flux/TMP are shown but baseline % changes and trend alerts need feed flow."]);
   if(p.invalidPressure)flags.push(["bad",example+"Feed pressure is below retentate pressure; check gauge locations/readings."]);
   if(p.invalidFlow)flags.push(["bad",example+"Permeate flow equals or exceeds measured feed flow; verify readings."]);
